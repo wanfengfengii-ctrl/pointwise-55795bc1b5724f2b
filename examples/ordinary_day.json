@@ -1,0 +1,13 @@
+{
+  "program_id": "matinee",
+  "paragraphs": [
+    {"id": "p1", "text": "开场"},
+    {"id": "p2", "text": "中场"},
+    {"id": "p3", "text": "谢幕"}
+  ],
+  "profile": {"width": 60, "height": 40, "char_width": 20, "line_height": 20},
+  "order_id": "front-desk",
+  "copies": 2,
+  "selfcheck_text": "设备自检",
+  "stock": 5
+}
