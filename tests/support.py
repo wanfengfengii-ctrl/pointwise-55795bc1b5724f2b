@@ -40,7 +40,38 @@ class ReplyGateHandler(ProgramBookletHandler):
             hold.disconnect.wait(timeout=10)
             self.close_connection = True
             return
+        generic = getattr(self.server, 'held_responses', None)
+        matched = None
+        if generic:
+            with self.server.held_lock:
+                for candidate in generic:
+                    if candidate.claim(status, data):
+                        generic.remove(candidate)
+                        matched = candidate
+                        break
+        if matched is not None:
+            matched.release.wait(timeout=10)
+            self.close_connection = True
+            return
         super().send_json(status, data)
+
+
+class HeldResponse:
+    """Hold one JSON reply after the server committed its work."""
+
+    def __init__(self, predicate):
+        self.predicate = predicate
+        self.arrived = threading.Event()
+        self.release = threading.Event()
+        self.reply = Future()
+        self._claimed = False
+
+    def claim(self, status, data):
+        if self._claimed or not self.predicate(status, data):
+            return False
+        self._claimed = True
+        self.arrived.set()
+        return True
 
 
 class Fixture:
@@ -48,6 +79,8 @@ class Fixture:
         self.database = database
         self.server = create_server(database, initial_stock=initial_stock, handler=ReplyGateHandler)
         self.server.held_submission = None
+        self.server.held_responses = []
+        self.server.held_lock = threading.Lock()
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        kwargs={'poll_interval': 0.02}, daemon=True)
         self.thread.start()
@@ -82,9 +115,28 @@ class Fixture:
         with closing(connect_database(self.database)) as db:
             return remove_pending(db, receipt_id)
 
+    def hold_response(self, predicate):
+        held = HeldResponse(predicate)
+        self.server.held_responses.append(held)
+
+        def send():
+            try:
+                result = self.request('/makeup/desk-copy/advance', {})
+            except Exception as error:
+                held.reply.set_exception(error)
+            else:
+                held.reply.set_result(result)
+
+        threading.Thread(target=send, daemon=True).start()
+        if not held.arrived.wait(timeout=3):
+            raise AssertionError('Response did not reach the boundary')
+        return held
+
     def close(self):
         if self.server.held_submission is not None:
             self.server.held_submission.disconnect.set()
+        for held in list(self.server.held_responses):
+            held.release.set()
         self.server.shutdown()
         self.thread.join(timeout=5)
         self.server.server_close()
@@ -136,3 +188,28 @@ class ServiceCase(unittest.TestCase):
 
     def stock(self, sheets):
         return self.call('/press/stock', {'sheets': sheets})['available']
+
+    def makeup(self, edition, order_id='desk-copy'):
+        return self.call('/makeup', {'order_id': order_id, 'edition_id': edition['edition_id']})
+
+    def advance(self, order_id='desk-copy'):
+        return self.call(f'/makeup/{order_id}/advance', {})
+
+    def makeup_state(self, order_id='desk-copy'):
+        return self.call(f'/makeup/{order_id}')
+
+    def latest_receipt(self, page_number, order_id='desk-copy'):
+        with closing(connect_database(self.database)) as db:
+            row = db.execute('''
+                SELECT receipt_id FROM makeup_attempts
+                WHERE order_id = ? AND page_number = ? ORDER BY attempt DESC LIMIT 1
+            ''', (order_id, page_number)).fetchone()
+            return row['receipt_id'] if row is not None else None
+
+    def attempt_count(self, page_number, order_id='desk-copy'):
+        with closing(connect_database(self.database)) as db:
+            row = db.execute('''
+                SELECT COUNT(*) AS n FROM makeup_attempts
+                WHERE order_id = ? AND page_number = ?
+            ''', (order_id, page_number)).fetchone()
+            return row['n']

@@ -21,6 +21,8 @@ from editorial.scripts import init_scripts, read_current_draft, save_script
 from layout.editions import init_editions, read_edition, sign_edition
 from layout.pagination import Page
 from layout.profiles import PaperProfile
+from makeup.orders import (MakeupConflict, advance_makeup, get_makeup, init_makeup,
+                           register_makeup, release_makeup)
 from press.channels import ChannelCheckpoint, capture_checkpoint, confirm_channel_clear
 from press.device import step_device, submit_sheet
 from press.feed import add_stock, init_feed, read_feed
@@ -53,6 +55,7 @@ def initialize_service(database: str | Path, initial_stock: int = 0) -> None:
         init_feed(db, initial_stock)
         init_counts(db)
         init_history(db)
+        init_makeup(db)
 
 
 def _field(body: dict, name: str):
@@ -125,6 +128,8 @@ class ProgramBookletHandler(BaseHTTPRequestHandler):
             status, result = 404, {'error': error.args[0]}
         except (StaleDraft, OrderConflict, AlreadyReleased) as error:
             status, result = 409, {'error': str(error)}
+        except MakeupConflict as error:
+            status, result = 409, {'error': str(error)}
         self.send_json(status, result)
 
     def _read_object(self) -> dict:
@@ -149,6 +154,8 @@ class ProgramBookletHandler(BaseHTTPRequestHandler):
                 return read_edition(db, edition_id)
             case ('order', order_id):
                 return get_order(db, order_id)
+            case ('makeup', order_id):
+                return get_makeup(db, order_id)
             case ('release', release_id):
                 return read_release(db, release_id)
             case ('selfcheck', check_id):
@@ -185,6 +192,14 @@ class ProgramBookletHandler(BaseHTTPRequestHandler):
             case ('order', order_id, 'release'):
                 result = release_order(db, order_id)
                 return (409 if isinstance(result, CountAssessment) else 200), result
+            case ('makeup',):
+                return 200, register_makeup(db, _label(_field(body, 'order_id')),
+                                            _label(_field(body, 'edition_id')))
+            case ('makeup', order_id, 'advance'):
+                return 200, advance_makeup(db, order_id)
+            case ('makeup', order_id, 'release'):
+                complete, payload = release_makeup(db, order_id)
+                return (200 if complete else 409), payload
             case ('press', 'stock'):
                 return 200, add_stock(db, _field(body, 'sheets'))
             case ('press', 'submissions'):

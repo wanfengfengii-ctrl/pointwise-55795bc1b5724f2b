@@ -70,3 +70,17 @@ python3 -B -m dispatch.service --db booklets.sqlite3 --port 8000 --stock 5 --man
 | `GET /release/{release_id}` | 返回首次签交的纸单号、原纸面版和确认张数。 |
 
 普通签交采用人工分拣后的点纸结果。签交之后点数固定，重开服务及后续改稿均保留首次签交快照。所有 GET 只读取相应记录。
+
+## 补印
+
+补印是一种单独的印务流程，每次办理一份冻结版、一台打印机，投递走专用侧盘。详细约定见 MAKEUP.md。
+
+| 请求 | 请求字段与结果 |
+| --- | --- |
+| `POST /makeup` | `order_id`、`edition_id`。登记该冻结版全部有序页位，初次只建单。同号同版返回原单，同号改版 409。 |
+| `POST /makeup/{order_id}/advance` | 空对象。按原版页序核查已投递页，每次至多新投或重投一个页位。旧投递未排除时保留该页待核。 |
+| `GET /makeup/{order_id}` | 返回当前单与逐页状态。查询不改记录、不投递、不推进设备。 |
+| `POST /makeup/{order_id}/release` | 空对象。凭逐页核实的互不相同实纸签交。未齐 409 并给出 `missing_pages`；成功后按原号复领首次签交件。 |
+
+页状态取 `pending`、`uncertain` 或 `verified`。每张投递带唯一可撕边条，只有侧盘中凭边条查得的实纸才算核实，接纳号、正文相同或张数相同都不作为证据。旧投递仍可能出纸时该页为 `uncertain`，此时不新增投递、普通自检照常。只有确认该通道水位以内旧投递不再落纸、且侧盘查无该页实纸后，才补投一张。失答或重开按原号原版继续。签交件固定 `order_id`、`edition_id` 与按原版页序排列的每页 `paper_id` 和 `source_ranges`。
+
